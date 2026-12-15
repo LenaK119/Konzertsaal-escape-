@@ -193,10 +193,34 @@ function onPress(node, fn){
 }
 
 /* ---------- Audio (Web Audio API, Safari-tauglich) ---------- */
-var ctx=null, master=null;
+var ctx=null, master=null, keepEl=null;
+function silentWav(){
+  var n=800, b=new Uint8Array(44+n), dv=new DataView(b.buffer), i;
+  function s(o,x){ for(var k=0;k<x.length;k++) b[o+k]=x.charCodeAt(k); }
+  s(0,'RIFF'); dv.setUint32(4,36+n,true); s(8,'WAVE'); s(12,'fmt '); dv.setUint32(16,16,true);
+  dv.setUint16(20,1,true); dv.setUint16(22,1,true); dv.setUint32(24,8000,true); dv.setUint32(28,8000,true);
+  dv.setUint16(32,1,true); dv.setUint16(34,8,true); s(36,'data'); dv.setUint32(40,n,true);
+  for(i=0;i<n;i++) b[44+i]=128;
+  var bin=''; for(i=0;i<b.length;i++) bin+=String.fromCharCode(b[i]);
+  return 'data:audio/wav;base64,'+btoa(bin);
+}
+/* iPad/iPhone: Der Lautlos-Schalter stumm schaltet sonst Web Audio. Ein (stilles) Audio-Element
+   stellt die Audio-Sitzung auf "Wiedergabe" um, dann klingt es trotzdem. */
+function playbackMode(){
+  try{ if(navigator.audioSession) navigator.audioSession.type = 'playback'; }catch(e){}
+  try{
+    if(!keepEl){
+      keepEl = document.createElement('audio');
+      keepEl.src = silentWav(); keepEl.loop = true; keepEl.setAttribute('playsinline',''); keepEl.setAttribute('webkit-playsinline','');
+      keepEl.style.display = 'none'; document.body.appendChild(keepEl);
+    }
+    var pr = keepEl.play(); if(pr && pr.catch) pr.catch(function(){});
+  }catch(e){}
+}
 function unlockAudio(){
   var AC = window.AudioContext || window.webkitAudioContext;
   if(!AC) return false;
+  playbackMode();
   try{
     if(!ctx){
       ctx = new AC();
@@ -204,7 +228,7 @@ function unlockAudio(){
       var comp = ctx.createDynamicsCompressor();
       master.connect(comp); comp.connect(ctx.destination);
     }
-    if(ctx.state === 'suspended' && ctx.resume) ctx.resume();
+    if(ctx.state !== 'running' && ctx.resume) ctx.resume();
     // stiller Puffer als iOS-Entsperrung
     var b = ctx.createBuffer(1,1,22050), src = ctx.createBufferSource();
     src.buffer = b; src.connect(ctx.destination);
@@ -214,12 +238,17 @@ function unlockAudio(){
   }catch(e){ return false; }
   return true;
 }
-function resumeCtx(){ if(ctx && ctx.state === 'suspended' && ctx.resume){ try{ ctx.resume(); }catch(e){} } }
+function resumeCtx(){
+  if(ctx && ctx.state !== 'running' && ctx.resume){ try{ ctx.resume(); }catch(e){} }
+  if(keepEl && keepEl.paused){ try{ var pr=keepEl.play(); if(pr && pr.catch) pr.catch(function(){}); }catch(e){} }
+}
+document.addEventListener('touchstart', resumeCtx, true);
 document.addEventListener('touchend', resumeCtx, true);
 document.addEventListener('click', resumeCtx, true);
 
 function tone(freq, when, dur, vol, type){
   if(!ctx) return;
+  if(ctx.state !== 'running') resumeCtx();
   try{
     var t = ctx.currentTime + (when||0);
     var o = ctx.createOscillator(), o2 = ctx.createOscillator();
@@ -440,7 +469,14 @@ function showStart(back){
    '<p class="story" style="max-width:760px;margin:10px auto;color:#f0d88a">„Nur wer mein musikalisches Rätsel löst, darf den Saal verlassen. Vier Schlösser, vier Aufgaben – hört gut zu und lest genau!“</p>'+
    '<p style="max-width:760px;margin:14px auto;font-size:18px;opacity:.9">Arbeitet zu zweit oder in der Gruppe. Stellt die Lautstärke eures iPads so ein, dass ihr gut hören könnt. Ihr habt etwa 25 Minuten Zeit.</p>'+
    '<button class="btn big" id="startBtn" type="button">'+(back?'Weiterspielen':'Spiel starten')+'</button>'+
+   '<div style="margin-top:14px"><button class="btn alt" id="testBtn" type="button">Ton testen</button></div>'+
+   '<p id="testMsg" style="max-width:700px;margin:8px auto;font-size:18px;color:#f0d88a;min-height:28px"></p>'+
    '</section>';
+  $('#testBtn').onclick=function(){
+    unlockAudio();
+    tone(392,0.05,0.6,0.25); tone(523.25,0.35,0.8,0.25);
+    $('#testMsg').innerHTML='Hörst du zwei sanfte Töne? Wenn nicht: Lautstärke am iPad hochstellen, den Lautlos-Modus ausschalten (Glocken-Symbol im Kontrollzentrum) und Kopfhörer prüfen.';
+  };
   $('#startBtn').onclick=function(){
     unlockAudio();
     if(!S.startedAt){ S.startedAt=Date.now(); save(); }
